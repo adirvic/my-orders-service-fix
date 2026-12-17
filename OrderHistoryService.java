@@ -1,5 +1,7 @@
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -32,7 +34,14 @@ public class OrderHistoryService {
     public static final int CACHE_MAX = 1000;
 
     private final Db db;
-    private final Map<Long, Customer> customerCache = new HashMap<>();
+    /** Least-recently-used cache, capped at CACHE_MAX entries, safe to use from many threads. */
+    private final Map<Long, Customer> customerCache = Collections.synchronizedMap(
+            new LinkedHashMap<>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<Long, Customer> eldest) {
+                    return size() > CACHE_MAX;
+                }
+            });
 
     public OrderHistoryService(Db db) {
         this.db = db;
@@ -49,15 +58,20 @@ public class OrderHistoryService {
 
     /** One page of the customer's orders, newest first. The first page is 0. */
     public List<OrderView> page(long customerId, int page, int size) {
+        if (page < 0 || size <= 0) {
+            throw new IllegalArgumentException("page must be >= 0 and size > 0, got page=" + page + ", size=" + size);
+        }
         List<Order> all = db.ordersOf(customerId);
-        int from = page * size;
+        long from = (long) page * size;
         if (from >= all.size()) {
             return List.of();
         }
-        int to = Math.min(from + size + 1, all.size());
+        int to = (int) Math.min(from + size, all.size());
+        List<Order> pageOrders = all.subList((int) from, to);
+        Map<Long, List<Item>> items = db.itemsOfOrders(pageOrders.stream().map(Order::id).toList());
         List<OrderView> views = new ArrayList<>();
-        for (Order order : all.subList(from, to)) {
-            views.add(new OrderView(order.id(), order.date(), db.itemsOf(order.id())));
+        for (Order order : pageOrders) {
+            views.add(new OrderView(order.id(), order.date(), items.getOrDefault(order.id(), List.of())));
         }
         return views;
     }
